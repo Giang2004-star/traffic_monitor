@@ -1,0 +1,23 @@
+# =====================================================================
+# traffic_monitor - danh sách thư viện
+# KHÔNG chạy "pip install -r requirements.txt" trực tiếp: dùng ./install.sh
+# (install.sh chỉ cài gói còn thiếu, dùng --no-deps cho gói nguy hiểm).
+# =====================================================================
+
+# ---- ĐÃ CÓ SẴN trên Jetson, KHÔNG cài lại (ghi để đối chiếu) ----
+# torch==2.1.0a0+41361538.nv23.06     (wheel NVIDIA cho JetPack 5, có CUDA)
+# torchvision==0.16.1                 (tự build)
+# opencv 4.2.0                        (OpenCV hệ thống, có GStreamer) - KHÔNG cài opencv-python
+# numpy==1.23.5                       (ghim cố định)
+# tensorrt==8.5.2.2                   (JetPack)
+# ultralytics==8.3.61                 (nếu phải cài lại: pip install --no-deps ultralytics==8.3.61)
+# transformers==4.46.3
+# deep-sort-realtime                  (nếu phải cài lại: pip install --no-deps deep-sort-realtime)
+# flask==1.1.1                        (bản hệ thống Ubuntu 20.04, code tương thích Flask 1.1 - 3.x)
+
+# ---- install.sh chỉ cài khi import lỗi ----
+PyYAML>=5.3
+flask>=1.1,<2.1                       # deps toàn Python thuần, an toàn
+scipy>=1.5,<1.11                      # ByteTrack (Hungarian); bản <1.11 còn hỗ trợ Python 3.8 + numpy 1.23
+deep-sort-realtime==1.3.2             # PHẢI cài --no-deps (deps có opencv-python)
+# Không dùng gói lap: ByteTrack trong project tự viết, ghép cặp bằng scipy

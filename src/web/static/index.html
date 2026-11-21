@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Camera giám sát ngã tư</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header>
+    <h1>Camera giám sát ngã tư</h1>
+    <span id="version" class="muted"></span>
+    <nav>
+      <button class="tab-btn active" data-tab="monitor">Giám sát</button>
+      <button class="tab-btn" data-tab="evaluation">Đánh giá và so sánh</button>
+    </nav>
+  </header>
+
+  <!-- ================= TAB GIÁM SÁT ================= -->
+  <main id="tab-monitor" class="tab active">
+    <section class="controls card">
+      <div class="row">
+        <label>Nguồn video
+          <select id="source-select"></select>
+        </label>
+        <button id="refresh-btn" title="Tải lại danh sách video">↻</button>
+      </div>
+      <div class="row">
+        <label>Detector <select id="detector-select"></select></label>
+        <label>Tracker <select id="tracker-select"></select></label>
+      </div>
+      <div class="row">
+        <button id="start-btn" class="primary">Bắt đầu</button>
+        <button id="stop-btn">Dừng</button>
+      </div>
+      <div class="row upload">
+        <input type="file" id="upload-input" accept=".mp4,.mov,.avi,.mkv,.m4v,video/*">
+        <button id="upload-btn">Upload video</button>
+        <progress id="upload-progress" max="100" value="0" hidden></progress>
+      </div>
+      <div id="message" class="message"></div>
+      <div class="legend">
+        <span><i style="background:#ffc800"></i>xe_may</span>
+        <span><i style="background:#00ff00"></i>o_to_con</span>
+        <span><i style="background:#0078ff"></i>xe_tai</span>
+        <span><i style="background:#ff00ff"></i>xe_buyt</span>
+      </div>
+      <p class="muted small">Đổi detector khi đang chạy: chọn trong ô Detector, áp dụng từ frame tiếp theo
+        (cả hai model được nạp sẵn khi bấm Bắt đầu). Tracker chỉ đổi khi bấm Bắt đầu (ID đánh lại từ 1).
+        Vi phạm chỉ bật khi video đã được hiệu chỉnh cảnh (khung cuối trang).</p>
+    </section>
+
+    <section class="viewer card">
+      <img id="stream" src="/stream.mjpg" alt="Luồng video">
+    </section>
+
+    <section class="side">
+      <div class="card">
+        <h3>Trạng thái</h3>
+        <table class="kv">
+          <tr><td>Trạng thái</td><td id="st-state">-</td></tr>
+          <tr><td>Nguồn</td><td id="st-source">-</td></tr>
+          <tr><td>Độ phân giải</td><td id="st-res">-</td></tr>
+          <tr><td>Frame</td><td id="st-frame">-</td></tr>
+          <tr><td title="Số frame/giây pipeline xử lý được nếu không bị giới hạn theo fps gốc">FPS xử lý tối đa</td><td id="st-fps">-</td></tr>
+          <tr><td>FPS gốc</td><td id="st-srcfps">-</td></tr>
+          <tr><td>Detector</td><td id="st-detector">-</td></tr>
+          <tr><td>Xe trong frame</td><td id="st-counts">-</td></tr>
+          <tr><td>Tracker</td><td id="st-tracker">-</td></tr>
+          <tr><td>Thời gian (ms)</td><td id="st-timing">-</td></tr>
+          <tr><td>Đèn giao thông</td><td id="st-light">-</td></tr>
+        </table>
+      </div>
+      <div class="card">
+        <h3>Vi phạm <span id="vp-total" class="muted small"></span></h3>
+        <div class="row">
+          <label class="inline">Lọc
+            <select id="vp-filter">
+              <option value="">tất cả</option>
+              <option value="vuot_den_do">Vượt đèn đỏ</option>
+              <option value="de_vach">Dừng đè vạch</option>
+              <option value="len_via_he">Lên vỉa hè</option>
+            </select>
+          </label>
+          <a id="vp-csv" href="#" class="small" hidden>Tải CSV</a>
+        </div>
+        <div id="vp-counts" class="small muted"></div>
+        <div id="violations" class="vp-list muted">Chưa có</div>
+      </div>
+    </section>
+
+    <section class="card full">
+      <h3>Video trong thư mục <code id="videos-dir"></code></h3>
+      <table class="grid" id="video-table">
+        <thead><tr><th>Tên</th><th>Độ phân giải</th><th>FPS</th><th>Thời lượng</th><th>Codec</th><th>MB</th><th>Đọc được</th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </section>
+    <section class="card full" id="scene-card">
+      <h3>Hiệu chỉnh cảnh: vạch dừng, vùng chờ, vùng đè vạch, làn, vỉa hè, đèn</h3>
+      <div class="row">
+        <span>Video: <b id="sc-video">-</b> (chọn ở ô Nguồn video phía trên)</span>
+        <button id="sc-load">Tải cảnh</button>
+        <button id="sc-run" class="primary">Chạy hiệu chỉnh tự động</button>
+        <label class="inline"><input type="checkbox" id="sc-notrack"> bỏ bước tracking (nhanh hơn, kém chính xác)</label>
+        <label class="inline"><input type="checkbox" id="sc-keepstop"> giữ vạch dừng đã kẻ/sửa tay</label>
+      </div>
+      <div id="sc-progress" class="message"></div>
+      <div class="row toolbar">
+        <span class="muted small">Kéo các chấm tròn để sửa. Bấm vào chấm để chọn đối tượng.</span>
+        <button id="sc-add-stop">Thêm vạch dừng</button>
+        <button id="sc-derive">Tính lại vùng chờ + đè vạch</button>
+        <button id="sc-flip">Đảo phía xe tới</button>
+        <button id="sc-add-lane">Thêm vạch làn</button>
+        <button id="sc-add-sidewalk">Thêm vỉa hè</button>
+        <button id="sc-add-light">Thêm ô đèn</button>
+        <button id="sc-delete">Xóa đối tượng đang chọn</button>
+        <label class="inline">Đèn chính <select id="sc-main-light"></select></label>
+        <button id="sc-save" class="primary">Lưu cảnh</button>
+      </div>
+      <div class="row">
+        <label class="inline"><input type="checkbox" class="sc-layer" value="sidewalk" checked> vỉa hè</label>
+        <label class="inline"><input type="checkbox" class="sc-layer" value="waiting" checked> vùng chờ</label>
+        <label class="inline"><input type="checkbox" class="sc-layer" value="overlap" checked> vùng đè vạch</label>
+        <label class="inline"><input type="checkbox" class="sc-layer" value="lane" checked> làn</label>
+        <label class="inline"><input type="checkbox" class="sc-layer" value="stop" checked> vạch dừng</label>
+        <label class="inline"><input type="checkbox" class="sc-layer" value="light" checked> đèn</label>
+        <span id="sc-selected" class="muted small"></span>
+      </div>
+      <div class="scene-wrap"><canvas id="sc-canvas"></canvas></div>
+      <div id="sc-info" class="small"></div>
+      <div id="sc-files" class="small"></div>
+    </section>
+  </main>
+
+  <!-- ================= TAB ĐÁNH GIÁ ================= -->
+  <main id="tab-evaluation" class="tab">
+    <section class="card full filters">
+      <div class="row">
+        <label class="inline">Lần đánh giá <select id="ev-run"></select></label>
+        <label class="inline">Lần so sánh <select id="cmp-run"></select></label>
+        <span class="filter-group" id="ev-det-filter"></span>
+        <span class="filter-group" id="ev-cls-filter"></span>
+        <button id="ev-refresh">Tải lại</button>
+        <a id="ev-zip" class="btn-link" href="#">Tải gói đánh giá (zip)</a>
+        <a id="cmp-zip" class="btn-link" href="#">Tải gói so sánh (zip)</a>
+      </div>
+      <div id="ev-meta" class="muted small"></div>
+      <p id="ev-message" class="muted"></p>
+    </section>
+
+    <section class="card full">
+      <h3>1. Tổng quan detector (ground truth Roboflow)</h3>
+      <div class="two-col"><div id="ev-overall-chart"></div><div id="ev-overall"></div></div>
+      <p class="small muted">Precision / Recall / F1 tại ngưỡng conf của detector, IoU ≥ 0.5. AP tính giống ultralytics
+        (nội suy 101 điểm); dự đoán hoàn hảo cho 0.995. mAP = trung bình AP các lớp có GT.</p>
+    </section>
+
+    <section class="card full">
+      <h3>2. Theo lớp
+        <select id="ev-metric">
+          <option value="ap50">AP50</option><option value="ap50_95">AP50-95</option>
+          <option value="precision">Precision</option><option value="recall">Recall</option><option value="f1">F1</option>
+        </select>
+      </h3>
+      <div class="two-col"><div id="ev-class-chart"></div><div id="ev-perclass"></div></div>
+      <p class="small muted" id="ev-class-note"></p>
+    </section>
+
+    <section class="card full">
+      <h3>3. Đường Precision–Recall (IoU 0.5)</h3>
+      <div id="ev-pr" class="multi"></div>
+    </section>
+
+    <section class="card full">
+      <h3>4. Ma trận nhầm lẫn (IoU 0.5, tại conf của detector)</h3>
+      <p class="small muted">Hàng = lớp thật (GT), cột = lớp dự đoán. Cột "Nền" = xe bị bỏ sót (FN), hàng "Nền" = dự đoán thừa (FP).</p>
+      <div id="ev-confusion" class="multi"></div>
+    </section>
+
+    <section class="card full">
+      <h3>5. Recall theo kích thước xe</h3>
+      <div class="two-col"><div id="ev-size-chart"></div><div id="ev-size"></div></div>
+      <p class="small muted">Kích thước = √(diện tích box GT): nhỏ &lt; 32 px, vừa 32–96 px, lớn ≥ 96 px (theo COCO).</p>
+    </section>
+
+    <section class="card full">
+      <h3>6. Ảnh lỗi: <span class="lg-tp">TP xanh dương</span>, <span class="lg-fp">FP đỏ</span>,
+        <span class="lg-fn">FN vàng</span>, GT trúng xanh lá</h3>
+      <div id="ev-errors"></div>
+    </section>
+
+    <section class="card full">
+      <h3>7. So sánh detector × tracker trên video <span id="cmp-video"></span></h3>
+      <p class="small muted">FPS = 1000 / (ms detect + ms track): pipeline lõi, chưa gồm đọc video, vẽ, mã hóa JPEG cho web.
+        Không có ground truth tracking: số ID và tỉ lệ track ngắn là chỉ số gián tiếp (ít ID hơn chưa chắc tốt hơn).</p>
+      <div class="multi" id="cmp-charts"></div>
+      <div id="cmp-table"></div>
+    </section>
+
+    <div id="lightbox" class="lightbox" hidden>
+      <button id="lb-close" class="lb-close" aria-label="Đóng">×</button>
+      <button id="lb-prev" class="lb-nav lb-prev" aria-label="Ảnh trước">‹</button>
+      <figure><img id="lb-img" alt=""><figcaption id="lb-cap"></figcaption></figure>
+      <button id="lb-next" class="lb-nav lb-next" aria-label="Ảnh sau">›</button>
+    </div>
+  </main>
+
+  <script src="/static/app.js"></script>
+  <script src="/static/scene_editor.js"></script>
+  <script src="/static/violations.js"></script>
+  <script src="/static/charts.js"></script>
+  <script src="/static/evaluation.js"></script>
+</body>
+</html>

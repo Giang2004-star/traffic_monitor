@@ -1,0 +1,3 @@
+# Ràng buộc khi pip install: KHÔNG cho pip nâng/hạ các gói này.
+# install.sh dùng file này qua biến PIP_CONSTRAINT.
+numpy==1.23.5

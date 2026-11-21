@@ -1,0 +1,233 @@
+# =====================================================================
+# Cấu hình chính của project traffic_monitor
+# - "~" là thư mục home của user (/home/nhom1_ml)
+# - Đường dẫn tương đối được tính từ thư mục traffic_monitor/
+# - Mục ghi "(từ v0.x)" là tham số của mốc sau, đã đặt sẵn giá trị GIẢ ĐỊNH,
+#   sẽ được kiểm tra lại khi làm tới mốc đó.
+# =====================================================================
+
+project:
+  name: traffic_monitor
+  version: "1.0"
+
+# ---------------------------------------------------------------------
+# Thư mục dữ liệu và kết quả (không nằm trong zip, code tự tạo nếu thiếu)
+# ---------------------------------------------------------------------
+paths:
+  videos_dir: data/videos                  # video mới quay ngã tư (chỉ để video dùng cho project)
+  videos_original_dir: data/videos_original  # file gốc HEVC được chuyển vào đây sau khi convert
+  ground_truth_dir: data/ground_truth      # (từ v0.2) frame cắt, nhãn sơ bộ, zip Roboflow
+  output_dir: outputs
+  logs_dir: outputs/logs
+  snapshots_dir: outputs/snapshots         # ảnh chụp khi chạy ./run.sh probe
+
+# ---------------------------------------------------------------------
+# Model đã có sẵn trên Jetson (KHÔNG có trong zip, chỉ trỏ đường dẫn)
+# ---------------------------------------------------------------------
+models:
+  yolo11n:
+    engine: ~/traffic_project/models/yolo11n.engine   # TensorRT FP16, imgsz=640
+    weights: ~/traffic_project/yolo11n.pt             # fallback khi engine lỗi
+  yolov8n:
+    engine: ~/traffic_project/models/yolov8n.engine
+    weights: ~/traffic_project/yolov8n.pt
+  prelabel:                                           # (từ v0.2) model gán nhãn sơ bộ, KHÁC model đánh giá
+    weights: ~/traffic_project/yolo11s.pt
+
+# ---------------------------------------------------------------------
+# Đọc video file
+# ---------------------------------------------------------------------
+video:
+  extensions: [".mp4", ".mov", ".avi", ".mkv", ".m4v"]
+  decoder: opencv          # opencv (FFmpeg trong OpenCV) | gstreamer_hw (nvv4l2decoder, thử nghiệm)
+  loop: false              # phát hết video thì dừng (true = phát lại từ đầu)
+
+# ---------------------------------------------------------------------
+# Camera USB Logitech C270
+# ---------------------------------------------------------------------
+camera:
+  device: /dev/video0
+  width: 1280
+  height: 720
+  fps: 30
+  format: MJPG
+  backend: gstreamer       # gstreamer (v4l2src + jpegdec) | v4l2 (OpenCV V4L2 trực tiếp)
+
+# ---------------------------------------------------------------------
+# Chuyển HEVC -> H.264 (./run.sh convert <video>)
+# ---------------------------------------------------------------------
+convert:
+  method: auto             # auto (thử gst trước, lỗi thì ffmpeg) | gst | ffmpeg
+  target_fps: 0            # 0 = giữ nguyên fps gốc; ví dụ 30 để giảm video 60 fps
+  bitrate_kbps: 10000      # bitrate H.264 (1080p30 khoảng 8-12 Mbps là đủ, giả định)
+  move_original: true      # chuyển file gốc sang videos_original_dir để không bị cắt frame trùng
+
+# ---------------------------------------------------------------------
+# Tab Giám sát: xử lý từng frame, stream MJPEG
+# ---------------------------------------------------------------------
+monitor:
+  realtime_cap: true       # video file: không phát nhanh hơn fps gốc (chậm hơn thì vẫn xử lý đủ frame)
+  playback_speed: 1.0      # hệ số tốc độ khi realtime_cap=true
+  stream_max_width: 1280   # thu nhỏ ảnh gửi lên web để nhẹ mạng (không ảnh hưởng xử lý)
+  jpeg_quality: 80
+
+# ---------------------------------------------------------------------
+# Detector (v0.3). Ánh xạ COCO -> 4 lớp của đề tài
+# ---------------------------------------------------------------------
+detector:
+  active: yolo11n
+  options: [yolo11n, yolov8n]
+  prefer_engine: true      # ưu tiên .engine, lỗi thì dùng .pt
+  preload_all: true        # nạp sẵn mọi detector trong options khi bấm Bắt đầu (đổi khi đang chạy không khựng)
+  imgsz: 640
+  conf: 0.25
+  iou: 0.5
+  max_det: 300
+  draw_conf: true          # vẽ độ tin cậy cạnh tên lớp trên web
+  classes: [xe_may, o_to_con, xe_tai, xe_buyt]
+  coco_to_class:           # id lớp COCO -> tên lớp đề tài (bỏ bicycle, person)
+    3: xe_may              # motorcycle
+    2: o_to_con            # car
+    7: xe_tai              # truck
+    5: xe_buyt             # bus
+
+# ---------------------------------------------------------------------
+# Tracker (v0.4). Đổi tracker chỉ khi bấm Bắt đầu (ID đánh lại từ 1)
+# ---------------------------------------------------------------------
+tracker:
+  enabled: true
+  active: bytetrack
+  options: [bytetrack, deepsort]
+  bytetrack:                 # bản tự viết, không cần gói lap
+    track_high_thresh: 0.5   # box >= ngưỡng này: ghép vòng 1, được tạo track mới
+    track_low_thresh: 0.1    # box từ ngưỡng này tới high: ghép vòng 2 (xe bị che); detector chạy với conf này
+    new_track_thresh: 0.6    # điểm tối thiểu để tạo track mới
+    track_buffer: 30         # số frame giữ track mất dấu (tính theo 30 fps)
+    match_thresh: 0.8        # chi phí ghép tối đa (1 - IoU*điểm)
+  deepsort:                  # deep-sort-realtime, ReID MobileNetV2 tính theo lô trên GPU
+    det_conf: 0.25           # ngưỡng detect đưa vào DeepSORT
+    max_age: 30
+    n_init: 3                # số frame liên tiếp để xác nhận track
+    nn_budget: 100           # theo kinh nghiệm phiên trước
+    max_cosine_distance: 0.3
+    max_iou_distance: 0.7
+    half: true               # ReID chạy FP16
+  short_track_frames: 10     # track kết thúc với ít hơn số frame này tính là "track ngắn"
+  finish_after_frames: 30    # không thấy thêm số frame này thì coi track đã kết thúc
+  trail_length: 20           # số điểm quỹ đạo vẽ sau mỗi xe
+
+# ---------------------------------------------------------------------
+# Hiệu chỉnh cảnh (v0.5): toàn bộ bằng phát hiện biên (Canny + Hough), sửa bằng kéo thả trên web.
+# Giá trị dưới đây là GIẢ ĐỊNH ban đầu, chưa chỉnh trên video thật.
+# ---------------------------------------------------------------------
+scene:
+  scene_dir: outputs/scene   # <video>.json + thư mục <video>/ chứa ảnh nền, ảnh kiểm tra
+  show_overlay: true         # vẽ vùng + đèn lên video ở tab Giám sát
+  background_frames: 60      # số frame lấy trung vị làm ảnh nền (xóa xe)
+  edges:
+    blur: 5                  # Gaussian trước Canny
+    canny_sigma: 0.33        # ngưỡng Canny = (1 -/+ sigma) * trung vị độ sáng
+    hough_threshold: 40
+    max_line_gap: 10
+  stop_line:
+    max_angle_deg: 25        # vạch dừng gần nằm ngang
+    min_length_ratio: 0.2    # dài tối thiểu = 20% bề rộng ảnh
+    min_thickness: 3         # khoảng cách 2 mép vạch (px) khi ghép cặp mép
+    max_thickness: 25
+    contrast_levels: [30, 20, 12]  # vạch phải sáng hơn hai bên; không thấy thì tự hạ ngưỡng
+    max_gap_px: 6            # khe tối đa khi kéo dài vạch tới hai đầu
+    prefer_solid: true       # ưu tiên vạch liền (không nhầm mép vạch qua đường)
+    blur: 3                  # làm mờ nhẹ hơn khi tìm vạch dừng (giữ được vạch mảnh)
+    single_edge: true        # tìm cả vạch mảnh chỉ cho 1 đường biên (v1.0)
+    single_edge_thickness: [1.5, 2.0, 3.0, 4.0]
+  lanes:
+    min_angle_deg: 25        # vạch làn dốc hơn vạch dừng
+    min_length_ratio: 0.08
+    hough_threshold: 25
+    max_gap_ratio: 0.12      # khe Hough lớn để nối vạch đứt
+    min_contrast: 15
+    min_fill: 0.25           # tỉ lệ sơn tối thiểu (vạch đứt khoảng 0.5)
+    merge_px: 15
+  sidewalk:
+    min_angle_deg: 15
+    min_length_ratio: 0.2    # so với chiều cao vùng xét
+    side_ratio: 0.45         # tìm mép vỉa hè trong 45% bề rộng mỗi bên
+  zones:
+    waiting_depth_factor: 2.0  # vùng chờ sâu = 2 x chiều cao xe lúc qua vạch
+    waiting_depth_ratio: 0.15  # khi không có dữ liệu xe: 15% chiều cao ảnh
+    overlap_margin_px: 4       # vùng đè vạch = độ dày vạch + 2 x lề này
+  traffic_light:
+    search_seconds: 60       # tìm đèn trong 60 s đầu video
+    sample_frames: 200       # số frame lấy mẫu (giữ trong RAM)
+    min_on_ratio: 0.05       # đèn thật sáng 5%..95% thời gian
+    max_on_ratio: 0.95
+    min_blob_area: 3
+    max_blob_area: 800
+    stable_frames: 5         # số frame liên tiếp cùng màu mới đổi trạng thái
+    min_lit_pixels: 3
+    hsv:
+      red: [[0, 10], [160, 179]]
+      yellow: [[15, 35]]
+      green: [[40, 95]]
+      min_saturation: 90
+      min_value: 150
+  calibrate:
+    detector: yolo11n
+    track_seconds: 60        # chạy detector + ByteTrack bao nhiêu giây để lấy hướng xe, chốt đèn chính
+    approach_from: auto      # auto (theo xe) | bottom | top (dùng khi không có dữ liệu xe)
+
+# ---------------------------------------------------------------------
+# Vi phạm (v0.6). Xét theo điểm tiếp đất của xe (giữa cạnh dưới box) và cảnh đã hiệu chỉnh.
+# ---------------------------------------------------------------------
+violations:
+  red_light:
+    enabled: true            # qua HẾT dải vạch dừng lúc đèn chính ĐỎ (đèn vàng bỏ qua)
+  stop_on_line:
+    enabled: true            # dừng đè vạch: đứng yên trên dải vạch dừng khi đèn đỏ
+    stop_frames: 15          # số frame liên tiếp (0.5 s ở 30 fps)
+    still_px: 3.0            # dịch chuyển tối đa mỗi frame để coi là đứng yên
+  sidewalk:
+    enabled: true
+    min_frames_on_sidewalk: 8      # số frame liên tiếp trong vùng vỉa hè
+    require_entry_from_road: true  # phải từng ở mặt đường (xe đỗ sẵn trên vỉa hè không tính)
+  crop_padding: 0.3          # ảnh xe = box nới rộng 30% mỗi phía
+  evidence_dir: outputs/violations   # <video>/<thời điểm bắt đầu phiên>/ ảnh + violations.csv
+
+# ---------------------------------------------------------------------
+# Ground truth Roboflow (bước 1 từ v0.2, nhập lại ở v0.7)
+# ---------------------------------------------------------------------
+ground_truth:
+  frames_per_video: 100
+  skip_start_sec: 2.0      # bỏ phần đầu video (thường rung khi bấm quay)
+  skip_end_sec: 1.0
+  image_format: jpg       # ảnh cắt ra lưu JPEG chất lượng 95
+  prelabel_imgsz: 1280
+  prelabel_conf: 0.25
+  classes: [xe_may, o_to_con, xe_tai, xe_buyt]
+
+# ---------------------------------------------------------------------
+# Đánh giá (v0.7)
+# ---------------------------------------------------------------------
+evaluation:
+  min_box_size: 0          # bỏ qua box GT có cạnh ngắn < giá trị này (px); dự đoán trúng box bỏ qua không tính FP
+  size_bins: [32, 96]      # sqrt(diện tích) GT: nhỏ < 32 <= vừa < 96 <= lớn (theo COCO)
+  eval_conf: 0.001         # ngưỡng detect khi đánh giá (thấp để vẽ đủ đường PR, tính AP)
+  error_images: 12         # số ảnh lỗi (nhiều FP + FN nhất) lưu cho mỗi detector
+  results_dir: outputs/evaluation
+
+# ---------------------------------------------------------------------
+# Web một cổng
+# ---------------------------------------------------------------------
+web:
+  host: 0.0.0.0
+  port: 8080
+  max_upload_mb: 4096
+
+# ---------------------------------------------------------------------
+# (v1.0) Báo cáo tổng hợp: ./run.sh report
+# ---------------------------------------------------------------------
+report:
+  report_dir: outputs/report
+  process_max_frames: 0       # 0 = xử lý cả video (lấy số vi phạm + FPS cho cặp đang dùng)
+  compare_frames: 900         # số frame đầu dùng cho so sánh 2 detector x 2 tracker
+  min_gt_per_class: 30        # lớp có ít GT hơn số này bị đánh dấu "AP chưa ổn định"

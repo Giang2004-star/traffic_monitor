@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.pyc
+*.egg-info/
+.venv/
+venv/
+
+# Dữ liệu và kết quả chạy (video có biển số xe, ảnh ground truth, ảnh/CSV đầu ra) - không đưa lên GitHub
+data/
+outputs/
+Claude outputs/
+
+# Model (để trên Jetson, đường dẫn khai báo trong config/default.yaml)
+*.engine
+*.pt
+*.onnx
+
+# Editor / hệ điều hành
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
