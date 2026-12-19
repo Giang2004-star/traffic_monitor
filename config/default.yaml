@@ -123,7 +123,25 @@ tracker:
 scene:
   scene_dir: outputs/scene   # <video>.json + thư mục <video>/ chứa ảnh nền, ảnh kiểm tra
   show_overlay: true         # vẽ vùng + đèn lên video ở tab Giám sát
-  background_frames: 60      # số frame lấy trung vị làm ảnh nền (xóa xe)
+  background_frames: 80      # số frame mẫu để tính ảnh nền (xóa xe)
+  background:                # (v1.1) ảnh nền = trung vị trên các frame SẠCH, xem src/scene/background.py
+    method: clean            # clean (v1.1) | median (trung vị thường như v1.0, chỉ để so sánh)
+    search_seconds: 0        # 0 = rải mẫu trên CẢ video (nhiều chu kỳ đèn); >0 = chỉ N giây đầu
+    start_seconds: 1.0
+    jitter: 0.8              # lấy mẫu phân tầng: lệch ngẫu nhiên trong mỗi khoảng (chống trùng nhịp chu kỳ đèn)
+    seed: 0                  # cố định -> chạy lại ra cùng kết quả
+    motion_gap: 3            # so frame t với t+3 để tìm vật đang chuyển động
+    motion_threshold: 20     # chênh độ xám > 20 => chuyển động
+    motion_dilate: 15        # nở vùng chuyển động (px)
+    use_detector: true       # thêm box xe từ detector: bắt cả xe ĐỨNG YÊN chờ đèn
+    detector_conf: 0.2       # ngưỡng thấp: thà che nhầm còn hơn bỏ sót xe
+    box_pad: 0.15            # nới box mỗi phía 15%
+    patch: 16                # ô chấm điểm "bẩn" (px)
+    clean_threshold: 0.05    # ô có < 5% pixel tiền cảnh coi là sạch
+    min_keep: 0.1            # mỗi pixel giữ ít nhất 10% số frame (>= 5) sạch nhất
+    bin_width: 16            # độ rộng bin histogram khi tìm cụm màu đông nhất
+    exposure_compensation: true  # bù chênh sáng giữa các frame (camera tự chỉnh phơi sáng, mây)
+    low_confidence: 0.5      # dưới mức này coi là kém tin cậy (tô đỏ trong confidence.jpg, cảnh báo)
   edges:
     blur: 5                  # Gaussian trước Canny
     canny_sigma: 0.33        # ngưỡng Canny = (1 -/+ sigma) * trung vị độ sáng

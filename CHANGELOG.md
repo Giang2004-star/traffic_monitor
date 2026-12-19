@@ -1,5 +1,37 @@
 # CHANGELOG
 
+## v1.1 – 2026-12-19 – Ảnh nền: thay trung vị bằng "trung vị trên frame sạch" + bản đồ tin cậy
+
+Lý do: trung vị theo thời gian chỉ đúng khi mặt đường lộ ra > 50% thời gian tại mọi pixel; ở vạch dừng xe chờ đèn đỏ
+đè vạch gần hết pha đỏ, giờ cao điểm còn tắc liên tục, nên ảnh nền còn xe và vạch dừng bị che (góp ý của cô). Bản vá
+v1.0 (bỏ box xe) vẫn chỉ dùng 60 s đầu và rơi về trung vị thường khi 60 s đó tắc.
+
+Thay đổi:
+- `src/scene/background.py`: hàm mới `estimate_background` - lấy mẫu phân tầng trên cả video (seed cố định), tiền
+  cảnh = chuyển động (frame t so với t+3) ∪ box xe YOLO, bù phơi sáng, chọn frame sạch theo ô 16×16 (ít nhất 10% số
+  frame), lấy cụm màu đông nhất (Y, B−G, R−G) trong các frame sạch rồi trung vị trong cụm; trả thêm bản đồ tin cậy.
+  `median_background`, `masked_median_background` giữ lại để so sánh.
+- `calibrate`: nạp detector trước, tính ảnh nền một lần bằng cách mới (bỏ bước tính lại trung vị bỏ box sau tracking),
+  ghi `confidence.jpg`, `stats.background`, `stop_line.bg_confidence`; cảnh báo khi > 10% ảnh nền kém tin cậy, khi vạch
+  dừng nằm ở vùng kém tin cậy, hoặc khi chỉ có chuyển động (không có detector). Tách `analyse_background()` dùng chung.
+- Config mới `scene.background` (mặc định `method: clean`; `method: median` để quay lại cách cũ); `background_frames` 60 → 80.
+- Lệnh mới `./run.sh bench-bg <video>` (`src/scene/bench_background.py`): so sánh 4 cách (trung vị v1.0, trung vị bỏ box
+  v1.0, v1.1 chỉ chuyển động, v1.1 đầy đủ) - số ứng viên vạch dừng, độ tin cậy, MAE nếu có ảnh nền thật; box xe lấy từ
+  detector hoặc từ ground truth (`--gt`, `--drop` để giả lập detector bỏ sót). `./run.sh bench-bg --synthetic` chạy
+  trên video giả kẹt xe có ảnh nền thật (`tests/bg_synthetic_bench.py`).
+- `tests/synthetic_scene.py`: video kẹt xe (`make_queue_video`, xe đè vạch, người đi bộ không có box, độ sáng dao động);
+  `FakeDetector.detect_at` để lấy box theo số frame khi lấy mẫu không liên tiếp.
+- Web: danh sách ảnh kiểm tra của cảnh có thêm `confidence.jpg`.
+- `edges.hough_segments`: đọc được kết quả HoughLinesP của cả OpenCV 4.x (N,1,4) và OpenCV 5 (N,4).
+
+Số đo (`outputs/bg_compare/`): video giả tắc 60 s đầu - MAE vùng vạch dừng: trung vị v1.0 23.9, trung vị bỏ box v1.0
+23.9 (cả hai 0 ứng viên vạch dừng), v1.1 4.6 (tìm được vạch); bỏ 30% box: v1.0 26.2, v1.1 6.3. `video_moi.mp4` với box
+từ ground truth: trung vị v1.0 còn 2 ô tô + xe máy trên vạch, v1.1 sạch, tin cậy trung bình 0.98.
+
+Đã tự kiểm tra: selftest 95 PASS, 1 FAIL trên máy không có GPU/DeepSORT (mục `report: có số eval + compare + process`
+cần DeepSORT; bản v1.0 trên cùng máy cũng FAIL đúng mục này: 90 PASS, 1 FAIL). 5 kiểm tra mới cho ảnh nền đều PASS.
+Chưa kiểm tra trên Jetson: calibrate v1.1 với YOLO TensorRT thật, thời gian chạy.
+
 ## v1.0 – 2026-11-21 – Vạch dừng mảnh, giữ vạch kẻ tay, report cho báo cáo
 
 Sửa từ lần chạy video thật (calibrate báo 0 ứng viên vạch dừng):

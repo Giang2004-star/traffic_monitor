@@ -36,7 +36,7 @@ def hough_segments(edges, threshold=40, min_length=30, max_gap=10):
     segments = []
     if lines is None:
         return segments
-    for x1, y1, x2, y2 in lines[:, 0, :]:
+    for x1, y1, x2, y2 in np.asarray(lines).reshape(-1, 4):  # OpenCV 4.x: (N,1,4); OpenCV 5: (N,4)
         if x2 < x1:  # chuẩn hóa: x1 <= x2
             x1, y1, x2, y2 = x2, y2, x1, y1
         segments.append({"x1": float(x1), "y1": float(y1), "x2": float(x2), "y2": float(y2),

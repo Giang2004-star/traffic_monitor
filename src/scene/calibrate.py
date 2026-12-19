@@ -1,7 +1,8 @@
 """Hiệu chỉnh cảnh tự động: ./run.sh calibrate <video> [--no-track] [--track-seconds 60]
 
 Các bước (ghi tiến độ vào outputs/scene/<video>/progress.json để web theo dõi):
-  1. Lấy mẫu frame rải đều -> ảnh nền trung vị (xóa xe).
+  1. Ảnh nền xóa xe (v1.1): lấy mẫu phân tầng cả video, bỏ vùng chuyển động + box xe, trung vị trên các frame
+     sạch, kèm bản đồ tin cậy (xem src/scene/background.py).
   2. Canny (ngưỡng tự tính) + Hough trên ảnh nền -> ứng viên vạch dừng.
   3. Tìm đèn: chỗ lúc đỏ lúc xanh theo thời gian (HSV).
   4. Chạy detector + ByteTrack một đoạn video: lấy điểm tiếp đất của xe, đếm xe đi qua từng ứng
@@ -24,7 +25,8 @@ import numpy as np
 from src.common import config as config_mod
 from src.common.video_source import resolve_source
 from src.scene import scene_io
-from src.scene.background import masked_median_background, median_background, sample_frames
+from src.scene.background import (background_config, confidence_image, estimate_background, line_confidence,
+                                  sample_frames)
 from src.scene.edges import auto_canny, draw_segments, hough_segments, preprocess
 from src.scene.geometry import signed_distance, unit_normal
 from src.scene.lanes import find_lane_lines
@@ -50,28 +52,14 @@ class Progress(object):
         os.replace(self.path + ".tmp", self.path)
 
 
-def _vehicle_mask(shape, dets, pad=0.15):
-    mask = np.zeros(shape[:2], dtype=bool)
-    h, w = shape[:2]
-    for d in dets:
-        px, py = (d.x2 - d.x1) * pad, (d.y2 - d.y1) * pad
-        x1, y1 = int(max(0, d.x1 - px)), int(max(0, d.y1 - py))
-        x2, y2 = int(min(w, d.x2 + px)), int(min(h, d.y2 + py))
-        mask[y1:y2, x1:x2] = True
-    return mask
-
-
-def _track_pass(cfg, video_path, seconds, detector, readers, log=print, n_bg=60):
-    """Chạy detector + ByteTrack. Trả về (quỹ đạo theo track, trạng thái đèn theo frame,
-    mẫu ảnh nền [(frame, mask box xe)] để tính ảnh nền bỏ xe)."""
+def _track_pass(cfg, video_path, seconds, detector, readers, log=print):
+    """Chạy detector + ByteTrack. Trả về (quỹ đạo theo track, trạng thái đèn theo frame)."""
     from src.trackers.bytetrack import ByteTracker
     cap = cv2.VideoCapture(video_path)
     fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
     max_frames = int(seconds * fps)
     tracker = ByteTracker(cfg, fps)
-    trajectories, light_log, bg_samples = {}, [], []
-    total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or max_frames)
-    step = max(1, min(max_frames, total) // max(1, n_bg))
+    trajectories, light_log = {}, []
     frame_idx = 0
     t0 = time.time()
     while frame_idx < max_frames:
@@ -80,8 +68,6 @@ def _track_pass(cfg, video_path, seconds, detector, readers, log=print, n_bg=60)
             break
         frame_idx += 1
         dets = detector.detect(frame, conf=tracker.detector_conf)
-        if frame_idx % step == 0 and len(bg_samples) < n_bg:
-            bg_samples.append((frame, _vehicle_mask(frame.shape, dets)))
         for t in tracker.update(dets, frame):
             trajectories.setdefault(t.track_id, []).append(
                 (frame_idx, (t.x1 + t.x2) / 2.0, t.y2, t.y2 - t.y1))
@@ -94,7 +80,34 @@ def _track_pass(cfg, video_path, seconds, detector, readers, log=print, n_bg=60)
         if frame_idx % 300 == 0:
             log("      tracking %d/%d frame (%.1f fps)" % (frame_idx, max_frames, frame_idx / (time.time() - t0)))
     cap.release()
-    return trajectories, light_log, bg_samples
+    return trajectories, light_log
+
+
+def _detect_fn(detector, conf):
+    """Hàm lấy box xe cho một frame mẫu bất kỳ (frame không liên tiếp)."""
+    at = getattr(detector, "detect_at", None)  # detector giả của selftest cần biết số thứ tự frame
+    if at is not None:
+        return lambda frame, idx: at(frame, idx, conf)
+    return lambda frame, idx: detector.detect(frame, conf=conf)
+
+
+def analyse_background(bg, scfg):
+    """Biên + Hough + ứng viên vạch dừng trên một ảnh nền. Trả (gray_raw, edges, canny_thr, segments, cands)."""
+    ecfg = scfg.get("edges") or {}
+    slcfg = scfg.get("stop_line") or {}
+    height, width = bg.shape[:2]
+    gray_edge = preprocess(bg, int(ecfg.get("blur", 5)))
+    gray_raw = cv2.GaussianBlur(cv2.cvtColor(bg, cv2.COLOR_BGR2GRAY), (3, 3), 0)
+    edges, canny_thr = auto_canny(gray_edge, float(ecfg.get("canny_sigma", 0.33)))
+    segments = hough_segments(edges, ecfg.get("hough_threshold", 40), max(15, 0.04 * width),
+                              ecfg.get("max_line_gap", 10))
+    # Vạch dừng: ảnh biên riêng, làm mờ nhẹ hơn (vạch mảnh 2-3 px bị mờ 5x5 làm dính hai mép)
+    gray_fine = preprocess(bg, int(slcfg.get("blur", 3)))
+    edges_fine, _ = auto_canny(gray_fine, float(ecfg.get("canny_sigma", 0.33)))
+    segments_fine = hough_segments(edges_fine, ecfg.get("hough_threshold", 40), max(15, 0.04 * width),
+                                   ecfg.get("max_line_gap", 10))
+    cands = find_stop_lines(gray_raw, segments_fine, width, height, slcfg)
+    return gray_raw, edges, canny_thr, segments, cands
 
 
 def _crossings(trajectories, line, min_move=2.0):
@@ -125,37 +138,40 @@ def run_calibrate(cfg, video_name, detector=None, use_tracks=True, track_seconds
     progress = Progress(os.path.join(out_dir, "progress.json"), log)
     notes = []
 
-    # 1. Ảnh nền + mẫu frame cho tìm đèn
+    # 1. Mẫu frame cho tìm đèn + ảnh nền xóa xe
     light_cfg = scfg.get("traffic_light") or {}
-    progress(5, "Lấy mẫu frame và tính ảnh nền trung vị")
+    bcfg = background_config(scfg)
+    progress(5, "Lấy mẫu frame tìm đèn")
     frames, _, fps = sample_frames(video_path, int(light_cfg.get("sample_frames", 200)),
                                    max_seconds=float(light_cfg.get("search_seconds", 60)))
     if not frames:
         raise IOError("Không đọc được frame nào từ %s" % video_path)
-    background = median_background(frames, int(scfg.get("background_frames", 60)))
+    if use_tracks and detector is None:
+        try:
+            from src.detectors import create_detector
+            detector = create_detector((scfg.get("calibrate") or {}).get("detector")
+                                       or config_mod.get(cfg, "detector.active", "yolo11n"), cfg)
+        except Exception as exc:
+            notes.append("Bỏ qua bước tracking: không nạp được detector: %s: %s" % (type(exc).__name__, exc))
+            log("      " + notes[-1])
+    use_det = detector is not None and use_tracks and bcfg.get("use_detector", True)
+    progress(10, "Ước lượng ảnh nền: trung vị trên frame sạch (%s)" %
+             ("chuyển động + box xe" if use_det else "chỉ chuyển động"))
+    background, confidence, bg_stats = estimate_background(
+        video_path, bcfg, _detect_fn(detector, float(bcfg.get("detector_conf", 0.2))) if use_det else None, log=log)
     height, width = background.shape[:2]
     cv2.imwrite(scene_io.background_path(cfg, video_name), background)
+    cv2.imwrite(os.path.join(out_dir, "confidence.jpg"),
+                confidence_image(background, confidence, float(bcfg.get("low_confidence", 0.5))))
+    if bg_stats.get("method") == "clean" and not bg_stats.get("detector"):
+        notes.append("Ảnh nền chỉ dùng chuyển động (không có detector): xe đứng yên rất lâu có thể còn trên ảnh nền")
+    if bg_stats.get("low_confidence_ratio", 0) > 0.1:
+        notes.append("%.0f%% ảnh nền có độ tin cậy thấp (ít frame sạch) - xem confidence.jpg" %
+                     (100 * bg_stats["low_confidence_ratio"]))
 
     # 2. Biên + Hough + ứng viên vạch dừng
     progress(20, "Phát hiện biên (Canny) + Hough")
-    ecfg = scfg.get("edges") or {}
-    slcfg = scfg.get("stop_line") or {}
-
-    def analyse(bg):
-        gray_edge = preprocess(bg, int(ecfg.get("blur", 5)))
-        gray_raw = cv2.GaussianBlur(cv2.cvtColor(bg, cv2.COLOR_BGR2GRAY), (3, 3), 0)
-        edges, canny_thr = auto_canny(gray_edge, float(ecfg.get("canny_sigma", 0.33)))
-        segments = hough_segments(edges, ecfg.get("hough_threshold", 40), max(15, 0.04 * width),
-                                  ecfg.get("max_line_gap", 10))
-        # Vạch dừng: ảnh biên riêng, làm mờ nhẹ hơn (vạch mảnh 2-3 px bị mờ 5x5 làm dính hai mép)
-        gray_fine = preprocess(bg, int(slcfg.get("blur", 3)))
-        edges_fine, _ = auto_canny(gray_fine, float(ecfg.get("canny_sigma", 0.33)))
-        segments_fine = hough_segments(edges_fine, ecfg.get("hough_threshold", 40), max(15, 0.04 * width),
-                                       ecfg.get("max_line_gap", 10))
-        cands = find_stop_lines(gray_raw, segments_fine, width, height, slcfg)
-        return gray_raw, edges, canny_thr, segments, cands
-
-    gray_raw, edges, canny_thr, segments, stop_cands = analyse(background)
+    gray_raw, edges, canny_thr, segments, stop_cands = analyse_background(background, scfg)
     log("      Canny %s, %d đoạn Hough, %d ứng viên vạch dừng" % (canny_thr, len(segments), len(stop_cands)))
 
     # 3. Tìm đèn
@@ -168,26 +184,12 @@ def run_calibrate(cfg, video_name, detector=None, use_tracks=True, track_seconds
 
     # 4. Tracking: chọn vạch dừng, phía xe tới, đèn chính
     trajectories, light_log = {}, []
-    if use_tracks:
+    if use_tracks and detector is not None:
         progress(45, "Chạy detector + ByteTrack để lấy hướng xe và chốt đèn chính")
         try:
-            if detector is None:
-                from src.detectors import create_detector
-                detector = create_detector((scfg.get("calibrate") or {}).get("detector")
-                                           or config_mod.get(cfg, "detector.active", "yolo11n"), cfg)
             readers = {l["id"]: LightReader(l["box"], light_cfg) for l in lights}
             seconds = float(track_seconds or (scfg.get("calibrate") or {}).get("track_seconds", 60))
-            trajectories, light_log, bg_samples = _track_pass(cfg, video_path, seconds, detector, readers, log,
-                                                              int(scfg.get("background_frames", 60)))
-            if len(bg_samples) >= 10:
-                # Ảnh nền BỎ điểm ảnh có xe (xe chờ đèn đỏ che vạch dừng), rồi tìm lại vạch / làn / vỉa hè
-                progress(70, "Tính lại ảnh nền bỏ xe (%d mẫu) và tìm lại vạch" % len(bg_samples))
-                background = masked_median_background([f for f, _ in bg_samples], [m for _, m in bg_samples],
-                                                      fallback=background)
-                cv2.imwrite(scene_io.background_path(cfg, video_name), background)
-                gray_raw, edges, canny_thr, segments, stop_cands = analyse(background)
-                log("      ảnh nền bỏ xe: %d đoạn Hough, %d ứng viên vạch dừng" % (len(segments), len(stop_cands)))
-            del bg_samples
+            trajectories, light_log = _track_pass(cfg, video_path, seconds, detector, readers, log)
         except Exception as exc:
             notes.append("Bỏ qua bước tracking: %s: %s" % (type(exc).__name__, exc))
             log("      " + notes[-1])
@@ -219,6 +221,11 @@ def run_calibrate(cfg, video_name, detector=None, use_tracks=True, track_seconds
             approach_side = 1 if sum(e["side_before"] for e in events) >= 0 else -1
     else:
         notes.append("Không tìm thấy vạch dừng: hãy kéo thả vạch trên web")
+    if stop_line is not None:
+        stop_line["bg_confidence"] = line_confidence(confidence, stop_line["p1"], stop_line["p2"])
+        if stop_line["bg_confidence"] is not None and stop_line["bg_confidence"] < float(bcfg.get("low_confidence", 0.5)):
+            notes.append("Vạch dừng nằm ở vùng ảnh nền kém tin cậy (%.2f): kiểm tra lại trên web" %
+                         stop_line["bg_confidence"])
 
     approach_from = (scfg.get("calibrate") or {}).get("approach_from", "auto")
     if stop_line is not None and approach_side is None and old_approach:
@@ -288,7 +295,7 @@ def run_calibrate(cfg, video_name, detector=None, use_tracks=True, track_seconds
         "waiting_zone": waiting, "waiting_depth_px": depth, "overlap_zone": overlap,
         "lanes": lanes, "sidewalks": sidewalks, "lights": lights, "main_light": main_light,
         "stats": {"canny_thresholds": list(canny_thr), "hough_segments": len(segments),
-                  "tracks": len(trajectories), "stop_line_crossings": len(events)},
+                  "tracks": len(trajectories), "stop_line_crossings": len(events), "background": bg_stats},
         "notes": notes,
     }
     path = scene_io.save_scene(cfg, video_name, scene, source="auto")
@@ -344,7 +351,8 @@ def main():
         print("[FAIL] %s: %s" % (type(exc).__name__, exc))
         return 1
     summarize(scene)
-    print("\nẢnh kiểm tra: %s/ (overview.jpg, hough.jpg, edges.jpg, lights_heat.jpg)" % scene_io.debug_dir(cfg, args.video))
+    print("\nẢnh kiểm tra: %s/ (background.jpg, confidence.jpg, overview.jpg, hough.jpg, edges.jpg, "
+          "lights_heat.jpg)" % scene_io.debug_dir(cfg, args.video))
     print("[PASS] Đã lưu %s. Xem và sửa trên web: tab Giám sát -> Hiệu chỉnh cảnh." % path)
     return 0
 

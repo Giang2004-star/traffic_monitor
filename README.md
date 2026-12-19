@@ -29,7 +29,7 @@ video (data/videos) ──► VideoSource ──► FramePipeline (mỗi frame) 
                                           │ 3. tracker    ByteTrack / DeepSORT → track_id + quỹ đạo
                                           │ 4. vi phạm    luật theo vạch dừng, vùng chờ, vỉa hè, màu đèn
                                           │ 5. vẽ + lưu   ảnh bằng chứng + violations.csv
-cảnh của video  ◄── calibrate (phát hiện biên trên ảnh nền + quỹ đạo xe 60 s đầu) ◄── sửa kéo thả trên web
+cảnh của video  ◄── calibrate (ảnh nền frame sạch + phát hiện biên + quỹ đạo xe 60 s đầu) ◄── sửa kéo thả trên web
 ground truth    ──► gt-import ──► eval (mAP, P/R/F1, nhầm lẫn) ──┐
 cùng video      ──► compare (2 detector × 2 tracker) ────────────┴──► tab Đánh giá, CSV/PNG, ./run.sh report
 ```
@@ -99,7 +99,8 @@ hoặc torch bản CPU luôn được cài bằng `--no-deps` (xem `requirements
 | `./run.sh eval` | Đánh giá YOLO11n và YOLOv8n với ground truth (mục 6). `--min-box-size 8` bỏ qua xe quá nhỏ |
 | `./run.sh compare <video>` | So sánh 2 detector × 2 tracker trên cùng video (mục 6). `--max-frames 0` = cả video |
 | `./run.sh process <video>` | Chạy trọn video không cần web: lưu vi phạm + CSV, in tổng kết, FPS TB (`--detector`, `--tracker`, `--save-video`, `--max-frames`) |
-| `./run.sh calibrate <video>` | Hiệu chỉnh cảnh tự động (mục 4b). `--no-track` bỏ bước tracking, `--track-seconds 60`, `--keep-stop-line` giữ vạch dừng đã kẻ tay |
+| `./run.sh calibrate <video>` | Hiệu chỉnh cảnh tự động (mục 4b). `--no-track` bỏ bước tracking (ảnh nền khi đó chỉ dùng chuyển động), `--track-seconds 60`, `--keep-stop-line` giữ vạch dừng đã kẻ tay |
+| `./run.sh bench-bg <video>` | So sánh ảnh nền v1.0 và v1.1 (mục 4b): `--detector yolo11n` hoặc `--gt data/ground_truth/gt [--drop 0.3]`; `./run.sh bench-bg --synthetic` chạy trên video giả có ảnh nền thật |
 | `./run.sh bench-track <video>` | Đo ByteTrack và DeepSORT trên cùng detection (`--frames 300`, `--detector yolov8n`): ms track, ms ReID, số ID, tỉ lệ track ngắn; lưu `bench_trackers_<video>_<detector>.csv`. `--profile` in thêm 15 hàm tốn thời gian nhất (cProfile) |
 | `./run.sh report` | Gom số liệu cho báo cáo (mục 7). `--videos a.mp4`, `--skip-compare`, `--max-frames N`, `--compare-frames 900` |
 | `./run.sh help` | Danh sách lệnh |
@@ -134,7 +135,7 @@ hoặc torch bản CPU luôn được cài bằng `--no-deps` (xem `requirements
 
 Chép video vào `~/traffic_monitor/data/videos/` (kéo thả trong VS Code hoặc `scp`), tên không dấu,
 không khoảng trắng (ví dụ `nga_tu_01.mp4`). Khuyến nghị khi quay:
-- Máy cố định (chân máy), không zoom, không lia: ảnh nền trung vị và vị trí vạch dừng cần khung hình đứng yên.
+- Máy cố định (chân máy), không zoom, không lia: ảnh nền và vị trí vạch dừng cần khung hình đứng yên.
 - Quay ngang, 1080p, 30 fps, ưu tiên H.264 (iPhone: Định dạng → Tương thích nhất; Android: tắt HEVC).
 - Khung hình có vạch dừng, đèn của hướng đang quay, một đoạn vỉa hè, các làn đường.
 - Mỗi video ít nhất 2–3 phút để có vài chu kỳ đèn.
@@ -149,11 +150,11 @@ Toàn bộ vùng tìm bằng **phát hiện biên** (Canny + Hough) trên ảnh 
 
 Chạy: `./run.sh calibrate video_moi.mp4` hoặc nút **Chạy hiệu chỉnh tự động** ở cuối tab Giám sát
 (khoảng 1–3 phút). Kết quả: `outputs/scene/video_moi.json` và thư mục `outputs/scene/video_moi/`
-(`background.jpg`, `overview.jpg`, `hough.jpg`, `edges.jpg`, `lights_heat.jpg`, `calibrate.log`).
+(`background.jpg`, `confidence.jpg`, `overview.jpg`, `hough.jpg`, `edges.jpg`, `lights_heat.jpg`, `calibrate.log`).
 
 | Bước | Cách làm |
 |---|---|
-| Ảnh nền | Trung vị 60 frame rải đều trong 60 s đầu. Sau bước tracking, tính lại trung vị **bỏ các pixel nằm trong box xe** (v1.0), nên xe dừng chờ đèn đỏ không còn che vạch dừng trên ảnh nền |
+| Ảnh nền (v1.1) | **Trung vị trên các frame sạch**: 80 frame lấy mẫu phân tầng trên cả video, bỏ vùng chuyển động + box xe YOLO, bù phơi sáng, lấy cụm màu đông nhất trong các frame sạch; kèm bản đồ tin cậy `confidence.jpg`. Chi tiết và số đo: mục *Ảnh nền v1.1* ngay dưới |
 | Biên | CLAHE + Gaussian, Canny với ngưỡng = (1 ∓ 0.33) × trung vị độ sáng, HoughLinesP |
 | Vạch dừng | (a) Cặp biên gần ngang song song cách nhau 3–25 px, ở giữa sáng hơn hai bên (vạch sơn). (b) Vạch mảnh (1–4 px, v1.0): Canny chỉ thấy một mép, nên thử dải sơn dày 1.5/2/3/4 px ở hai phía của từng biên đơn. Ngưỡng sáng tự hạ 30 → 20 → 12; ưu tiên vạch **liền** (vạch qua đường đứt đều bị điểm thấp); khi cả hai cách cùng thấy một vạch thì ưu tiên (a). Kéo dài tới hết phần sơn, sau đó đo **độ dày thật** bằng mặt cắt dọc (bề rộng ở nửa chiều cao đỉnh sáng) và căn đường giữa vào giữa phần sơn |
 | Chọn vạch + phía xe tới | Chạy YOLO + ByteTrack 60 s, chọn ứng viên có nhiều xe đi qua nhất; phía xe tới = phía xe ở trước khi qua vạch |
@@ -163,6 +164,54 @@ Chạy: `./run.sh calibrate video_moi.mp4` hoặc nút **Chạy hiệu chỉnh t
 | Vỉa hè | Mép bó vỉa = đường biên dốc dài nằm ngoài mặt đường (mặt đường lấy từ điểm tiếp đất của xe; không có xe thì ngoài vạch làn ngoài cùng), gần mặt đường nhất; vỉa hè = phần giữa mép đó và mép ảnh |
 | Đèn | 200 frame trong 60 s: pixel sáng + đậm màu (HSV), đèn thật sáng 5–95% thời gian; ghép đốm đỏ + đốm xanh gần nhau và ngược pha |
 | Đèn chính | Đèn có tỉ lệ **xanh** cao nhất lúc xe đi qua vạch dừng (cần ≥ 3 lần qua) |
+
+### Ảnh nền v1.1: vì sao bỏ trung vị thường
+
+**Vấn đề của trung vị.** Trung vị theo thời gian chỉ đúng khi tại *mọi* pixel, mặt đường lộ ra ở hơn 50% số frame
+mẫu. Ở vạch dừng điều này hay sai: xe chờ đèn đỏ đứng đè vạch gần hết pha đỏ (pha đỏ thường dài hơn pha xanh), giờ
+cao điểm còn tắc liên tục, nên trung vị ra chính chiếc xe và vạch dừng bị che hoặc cụt. Lần chạy calibrate đầu trên
+Jetson (trước v1.0) ảnh nền `video_moi` còn ô tô đỏ, ô tô trắng, xe máy nằm trên vạch và báo 0 ứng viên vạch dừng.
+Bản vá v1.0 (trung vị bỏ pixel trong box xe) vẫn chỉ lấy mẫu trong 60 s đầu: nếu 60 s đó tắc thì pixel nào cũng bị
+box che, code rơi về trung vị thường; xe mà detector bỏ sót vẫn bị tính vào trung vị.
+
+**Thuật toán mới** (`src/scene/background.py`, hàm `estimate_background`):
+
+1. **Lấy mẫu phân tầng trên cả video**: chia video thành 80 khoảng bằng nhau, mỗi khoảng lấy 1 frame lệch ngẫu nhiên
+   khỏi tâm (seed cố định nên chạy lại ra y hệt). Phủ nhiều chu kỳ đèn, không bị trùng nhịp với chu kỳ đèn như lấy
+   cách đều.
+2. **Đánh dấu tiền cảnh** mỗi frame mẫu = vùng chuyển động (|frame t − frame t+3| > 20, nở 15 px; bắt cả người đi bộ,
+   xe detector bỏ sót) ∪ box xe của YOLO (ngưỡng 0.2, nới 15%; bắt xe **đứng yên** chờ đèn mà chuyển động không thấy).
+3. **Bù phơi sáng**: mỗi frame nhân một hệ số = trung vị tỉ số độ sáng so với ảnh tham chiếu, chỉ tính trên phần
+   không phải tiền cảnh (camera tự chỉnh sáng, mây che nắng).
+4. **Chọn frame sạch theo ô 16×16**: ô có < 5% pixel tiền cảnh là sạch; mỗi pixel giữ các frame sạch (ít nhất 10% số
+   frame sạch nhất), bỏ pixel nằm trong tiền cảnh. Chọn theo ô để các pixel cạnh nhau lấy cùng thời điểm, không ra
+   ảnh "nửa xe nửa đường".
+5. **Cụm màu đông nhất thay cho trung vị của tất cả**: trong các frame đã giữ, lấy histogram độ sáng Y và hai kênh
+   sắc (B−G, R−G), chọn cửa sổ đông nhất ở cả ba kênh, ảnh nền = trung vị màu trong cụm đó. Xe bỏ sót mỗi lúc một
+   màu, mặt đường lúc nào cũng một màu, nên mặt đường thắng kể cả khi chiếm dưới 50% số mẫu.
+6. **Bản đồ tin cậy** = min(1, số frame sạch / K) × tỉ lệ mẫu thuộc cụm thắng. `confidence.jpg` tô đỏ vùng kém tin
+   cậy; calibrate cảnh báo khi > 10% ảnh kém tin cậy hoặc khi vạch dừng nằm trong vùng kém tin cậy
+   (`stop_line.bg_confidence` trong JSON cảnh).
+
+Điều kiện để đúng: **trung vị cũ** cần mặt đường lộ ra > 50% thời gian tại mọi pixel; **cách mới** cần mặt đường là
+cụm màu đông nhất trong các frame sạch và có ít nhất K frame sạch, tức khoảng 10% thời gian khi có box xe.
+
+**Số đo** (`./run.sh bench-bg`, kết quả trong `outputs/bg_compare/`):
+
+| Kịch bản | Trung vị v1.0 | Trung vị bỏ box v1.0 | v1.1 chỉ chuyển động | v1.1 chuyển động + box |
+|---|---|---|---|---|
+| Video giả tắc 60 s đầu, box đúng 100%: MAE vùng vạch dừng / số ứng viên vạch | 23.9 / 0 | 23.9 / 0 | 11.5 / 1 | **4.6 / 1** |
+| Như trên, bỏ ngẫu nhiên 30% box (detector sót xe) | 23.9 / 0 | 26.2 / 0 | 11.5 / 1 | **6.3 / 1** |
+| `video_moi.mp4`, box từ 100 frame ground truth | còn 2 ô tô + xe máy trên vạch | sạch | còn vết xe máy | sạch, tin cậy TB 0.98 |
+
+MAE tính trên thang 0–255 so với ảnh nền thật của video giả (vùng quanh vạch dừng 440×100 px). Video giả: 90 s,
+3 ô tô luôn đè vạch suốt 60 s đầu (5 s đổi xe khác màu), sau đó 70% thời gian là pha đỏ; có xe máy chạy liên tục,
+người đi bộ (không có box) và độ sáng dao động ±12%. Thời gian ước lượng ảnh nền: khoảng 10 s cho 80–100 frame 886×390
+trên CPU x86 4 nhân (chưa đo trên Jetson; cộng thêm YOLO trên 80 frame).
+
+Chạy lại: `./run.sh bench-bg --synthetic`; `./run.sh bench-bg video_moi.mp4 --gt data/ground_truth/gt [--drop 0.3]`
+(box lấy từ ground truth, chạy được cả khi không có GPU); trên Jetson: `./run.sh bench-bg video_moi.mp4 --detector yolo11n`.
+Tham số trong `scene.background` của `config/default.yaml`; `method: median` để quay về trung vị thường khi cần so sánh.
 
 **Giữ vạch dừng đã kẻ tay** (v1.0): nếu đã sửa vạch dừng trên web mà muốn chạy lại phần còn lại (làn, vỉa hè, đèn,
 phía xe tới), dùng `./run.sh calibrate video_moi.mp4 --keep-stop-line` hoặc tick ô *giữ vạch dừng đã kẻ/sửa tay*
@@ -361,12 +410,13 @@ traffic_monitor/
 ├── scripts/convert_hevc.sh
 ├── tests/selftest.py     tự kiểm tra bằng video giả
 ├── tests/fake_roboflow.py    zip giả giống export YOLOv8 của Roboflow (test gt-import)
-├── tests/synthetic_scene.py  video ngã tư giả (vạch, vỉa hè, đèn đổi pha) để test hiệu chỉnh cảnh
+├── tests/synthetic_scene.py  video ngã tư giả (vạch, vỉa hè, đèn đổi pha, kẹt xe đè vạch) để test hiệu chỉnh cảnh
+├── tests/bg_synthetic_bench.py  so sánh ảnh nền v1.0 / v1.1 trên video giả có ảnh nền thật (./run.sh bench-bg --synthetic)
 └── src/
     ├── common/           config, logger, video_source (file/camera), drawing, convert_video
     ├── detectors/        base.py (interface), class_map.py, yolo_detector.py (engine/pt), bench.py
     ├── trackers/         base.py, bytetrack.py (tự viết), deepsort_tracker.py, reid.py (ReID theo lô), stats.py, bench.py
-    ├── scene/            geometry, background, edges, stop_line, lanes, sidewalk, traffic_light, zones, scene_io, calibrate, overlay, runtime
+    ├── scene/            geometry, background (ảnh nền v1.1), bench_background, edges, stop_line, lanes, sidewalk, traffic_light, zones, scene_io, calibrate, overlay, runtime
     ├── violations/       rules.py (luật vi phạm), evidence.py (ảnh + CSV)
     ├── ground_truth/     extract_frames, pre_label, pack_roboflow, cli, import_roboflow
     ├── evaluation/       det_metrics.py (AP, P/R/F1, nhầm lẫn, kích thước), evaluate.py, compare.py, plots.py
@@ -376,7 +426,7 @@ traffic_monitor/
 ```
 
 Thư mục do chương trình tự tạo (không có trong zip): `data/videos`, `data/videos_original`,
-`data/ground_truth/{frames, labels_prelabel, preview, gt}`, `outputs/{logs, snapshots, scene, violations, evaluation, processed, report}`.
+`data/ground_truth/{frames, labels_prelabel, preview, gt}`, `outputs/{logs, snapshots, scene, violations, evaluation, processed, report, bg_compare}`.
 
 ## 9. Đọc kết quả
 
@@ -415,6 +465,7 @@ Thư mục do chương trình tự tạo (không có trong zip): `data/videos`, 
 | Lỗi `No module named pkg_resources` khi dùng DeepSORT | `pip install "setuptools<70"` trong venv |
 | Calibrate: "Không tìm thấy vạch dừng" | Xem `background.jpg` / `edges.jpg`; thêm vạch dừng bằng nút trên web rồi kéo hai đầu, Lưu, sau đó chạy lại với `--keep-stop-line` |
 | Vạch dừng tìm được bị ngắn / lệch | Xem `background.jpg` có còn xe che vạch không; kéo hai đầu trên web, rồi `--keep-stop-line` |
+| Calibrate: "ảnh nền có độ tin cậy thấp" / vạch dừng ở vùng kém tin cậy | Xem `confidence.jpg` (vùng đỏ = ít frame sạch). Video quá ngắn hoặc tắc suốt: quay dài hơn; nếu chạy `--no-track` thì chạy lại có detector; tăng `scene.background_frames` |
 | DeepSORT chậm dù đã OPENBLAS 1 luồng | `./run.sh bench-track video_moi.mp4 --trackers deepsort --profile` và gửi phần bảng in ra |
 | Calibrate: không tìm thấy đèn | Xem `lights_heat.jpg`; tăng `scene.traffic_light.search_seconds`, hoặc *Thêm ô đèn* trên web và kéo ô quanh đèn |
 | Đèn đọc sai màu (vd. đèn xanh ngả lam) | Chỉnh dải Hue trong `scene.traffic_light.hsv`, hoặc thu nhỏ ô đèn cho chỉ ôm bóng đèn |
@@ -437,6 +488,8 @@ Hạn chế của phương pháp:
 - Ground truth chỉ 100 frame của một video; số box xe tải và xe buýt rất ít nên AP của hai lớp này không ổn định.
   GT được gán sơ bộ bằng yolo11s rồi sửa tay, có thể còn sót xe nhỏ ở xa.
 - Không có ground truth ID nên tracker chỉ so bằng chỉ số gián tiếp (số ID, track ngắn, độ dài track).
+- Ảnh nền (v1.1): vật đứng yên suốt cả video mà detector không nhận ra (xe đỗ hẳn, rào chắn) vẫn thành nền; chạy
+  không có detector (`--no-track`) thì xe đứng chờ quá lâu có thể còn vết trên ảnh nền (được tô đỏ trong `confidence.jpg`).
 - Cảnh hiệu chỉnh cho **một hướng xe tới** và một đèn chính. Camera phải đứng yên; rung hoặc đổi góc là phải hiệu
   chỉnh lại. Mép vỉa hè mờ, bị xe đỗ che hoặc góc ngã tư cong dễ tìm sai (sửa tay trên web).
 - Màu đèn đọc bằng ngưỡng HSV trong ô đèn cố định: lóa nắng, đèn LED nhấp nháy theo tần số máy quay, hoặc đèn bị
@@ -450,6 +503,8 @@ Giả định chưa kiểm chứng được trên Jetson của nhóm:
   và bảng góc xoay → `flip-method` (90° → 3).
 - Các ngưỡng `scene.*` và `violations.*` được chỉnh trên video ngã tư giả (`tests/synthetic_scene.py`, vạch dừng dày
   1/2/3/7 px đều tìm được) và một lần chạy video thật trước v1.0; chưa chỉnh lại trên video thật sau các sửa đổi v1.0.
+- Tham số `scene.background` (v1.1) chọn trên video giả và trên `video_moi` với box lấy từ ground truth; chưa chạy
+  calibrate v1.1 với YOLO thật trên Jetson, chưa đo thời gian trên Jetson.
 - Tham số ByteTrack/DeepSORT là giá trị mặc định của bài báo / gói, chưa tinh chỉnh cho video ngã tư.
 - `OPENBLAS_NUM_THREADS=1` làm phần ghép cặp DeepSORT nhanh hơn trên máy đóng gói; trên Jetson chưa có số đo
   (lần đo với 8 luồng: 127 ms/frame).

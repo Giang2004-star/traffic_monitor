@@ -363,6 +363,41 @@ def main():
         os.remove(thin_path)
         os.remove(scene_io.scene_path(cfg, "synth_thin.mp4"))
 
+        # (v1.1) Ảnh nền: trung vị trên frame sạch + bản đồ tin cậy
+        from src.scene.background import (DEFAULTS as BG_DEFAULTS, estimate_background, median_background,
+                                          sample_frames, stratified_indices)
+        from src.scene.calibrate import analyse_background
+        idx_a = stratified_indices(30, 1199, 40, 0.8, 0)
+        check("v1.1: lấy mẫu phân tầng cố định theo seed, phủ đều", idx_a == stratified_indices(30, 1199, 40, 0.8, 0)
+              and len(idx_a) == 40 and idx_a[0] < 60 and idx_a[-1] > 1170 and min(np.diff(idx_a)) > 0)
+        check("v1.1: calibrate ghi confidence.jpg + thống kê ảnh nền",
+              os.path.isfile(os.path.join(scene_io.debug_dir(cfg, "synth_nga_tu.mp4"), "confidence.jpg"))
+              and (scene["stats"].get("background") or {}).get("method") == "clean"
+              and scene["stats"]["background"].get("detector") is True)
+        jam_path = os.path.join(cfg["paths"]["videos_dir"], "synth_ket_xe.mp4")
+        truth = synth.make_queue_video(jam_path, seconds=45, jam_seconds=25).astype(np.int16)
+        x1, y1, x2, y2 = 250, 160, 690, 260
+
+        def roi_err(img):
+            return float(np.abs(img.astype(np.int16) - truth)[y1:y2, x1:x2].mean())
+        old_frames, _, _ = sample_frames(jam_path, 60, max_seconds=60)
+        old_bg = median_background(old_frames, 60)
+        new_bg, new_conf, new_st = estimate_background(jam_path, dict(BG_DEFAULTS, frames=60),
+                                                       lambda f, i: synth.queue_boxes(i), log=lambda *a: None)
+        mot_bg, mot_conf, _ = estimate_background(jam_path, dict(BG_DEFAULTS, frames=60), None, log=lambda *a: None)
+        e_old, e_new, e_mot = roi_err(old_bg), roi_err(new_bg), roi_err(mot_bg)
+        check("v1.1: xe đè vạch > 50% thời gian: trung vị cũ hỏng, frame sạch đúng", e_old > 15 and e_new < 8,
+              "MAE vùng vạch: cũ %.1f, mới %.1f, chỉ chuyển động %.1f" % (e_old, e_new, e_mot))
+        cands = analyse_background(new_bg, cfg["scene"])[4]
+        cy = (cands[0]["p1"][1] + cands[0]["p2"][1]) / 2.0 if cands else -1
+        check("v1.1: tìm lại được vạch dừng trên ảnh nền mới", cands and abs(cy - (synth.STOP_Y + 3)) <= 3,
+              "%d ứng viên, y=%.1f" % (len(cands), cy))
+        slot = (slice(synth.STOP_Y - 20, synth.STOP_Y + 30), slice(synth.QUEUE_SLOTS[0] + 10, synth.QUEUE_SLOTS[0] + 70))
+        check("v1.1: không có detector thì vùng xe đứng yên bị báo tin cậy thấp",
+              float(mot_conf[slot].mean()) < float(new_conf[slot].mean()) and float(new_conf[slot].mean()) > 0.8,
+              "tin cậy ô xe: chỉ chuyển động %.2f, có box xe %.2f" % (mot_conf[slot].mean(), new_conf[slot].mean()))
+        os.remove(jam_path)
+
         r = client.get("/api/scene/synth_nga_tu.mp4")
         data = json.loads(r.data.decode("utf-8"))
         check("GET /api/scene/<video>", r.status_code == 200 and data["exists"] and "background.jpg" in data["files"])

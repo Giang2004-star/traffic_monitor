@@ -256,7 +256,7 @@ def create_app(cfg):
     # Hiệu chỉnh cảnh (v0.5)
     # ------------------------------------------------------------------
     calib_procs = {}
-    scene_files = ("background.jpg", "overview.jpg", "hough.jpg", "edges.jpg", "lights_heat.jpg")
+    scene_files = ("background.jpg", "confidence.jpg", "overview.jpg", "hough.jpg", "edges.jpg", "lights_heat.jpg")
 
     def check_video(video):
         if os.path.basename(video) != video or not os.path.isfile(os.path.join(videos_dir, video)):

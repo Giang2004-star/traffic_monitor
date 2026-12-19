@@ -35,6 +35,9 @@ Các lệnh:
                             chạy trọn video không cần web, lưu vi phạm + CSV, in tổng kết
   calibrate <video> [--no-track] [--track-seconds 60] [--keep-stop-line]
                             hiệu chỉnh cảnh tự động bằng phát hiện biên (sửa tiếp trên web)
+  bench-bg <video> [--detector yolo11n|none] [--gt data/ground_truth/gt [--drop 0.3]]
+                            so sánh ảnh nền v1.0 (trung vị) và v1.1 (frame sạch) -> outputs/bg_compare/
+  bench-bg --synthetic      như trên trên video giả có ảnh nền thật (đo MAE)
 
   gt-import <file.zip>      nhập file export Roboflow (YOLOv8/YOLOv11), ánh xạ lớp theo tên
   eval [--min-box-size 8]   đánh giá YOLO11n và YOLOv8n với ground truth, xuất CSV + biểu đồ
@@ -58,6 +61,9 @@ case "$cmd" in
   bench-track) exec python -m src.trackers.bench --config "$CONFIG" "$@" ;;
   gt-extract) exec python -m src.ground_truth.cli --config "$CONFIG" "$@" ;;
   calibrate) exec python -m src.scene.calibrate --config "$CONFIG" "$@" ;;
+  bench-bg)
+    if [ "${1:-}" = "--synthetic" ]; then shift; exec python tests/bg_synthetic_bench.py "$@"; fi
+    exec python -m src.scene.bench_background --config "$CONFIG" "$@" ;;
   gt-import) exec python -m src.ground_truth.import_roboflow --config "$CONFIG" "$@" ;;
   eval)      exec python -m src.evaluation.evaluate --config "$CONFIG" "$@" ;;
   compare)   exec python -m src.evaluation.compare --config "$CONFIG" "$@" ;;

@@ -147,7 +147,80 @@ class FakeDetector(object):  # noqa: E302
     def info(self):
         return {"name": "fake", "backend": "fake"}
 
+    def detect_at(self, frame, frame_index, conf=None):
+        """Box của frame thứ frame_index (đếm từ 0 như OpenCV) - dùng khi lấy mẫu frame không liên tiếp."""
+        return [Detection(x1, y1, x2, y2, 0.9, cls, 3 if cls == "xe_may" else 2)
+                for x1, y1, x2, y2, cls in vehicle_boxes(frame_index + 1)]
+
     def detect(self, frame, conf=None):
         self.frame_idx += 1
         return [Detection(x1, y1, x2, y2, 0.9, cls, 3 if cls == "xe_may" else 2)
                 for x1, y1, x2, y2, cls in vehicle_boxes(self.frame_idx)]
+
+
+# ----------------------------------------------------------------------------------------------------------------
+# (v1.1) Video "kẹt xe" để kiểm thử ảnh nền: xe dừng ĐÈ LÊN vạch dừng phần lớn thời gian
+# ----------------------------------------------------------------------------------------------------------------
+QUEUE_CYCLE_S = 10.0      # chu kỳ đèn
+QUEUE_RED_RATIO = 0.7     # 70% thời gian là pha đỏ, xe đứng chờ đè vạch
+QUEUE_SLOTS = (300, 420, 540)
+QUEUE_COLORS = ((40, 40, 200), (235, 235, 235), (25, 25, 25), (200, 120, 40), (60, 160, 60), (0, 200, 230))
+
+
+def _queue_sim(n_frames, fps=FPS, jam_seconds=0.0):
+    """{frame (1-based): [(x1, y1, x2, y2, lop, màu)]} xe trong video kẹt xe + [(x, y)] người đi bộ (không có box).
+
+    jam_seconds: bao nhiêu giây đầu bị TẮC hẳn (xe luôn đè vạch, cứ 5 s đổi xe khác màu), sau đó đèn chạy bình thường.
+    """
+    cycle = int(QUEUE_CYCLE_S * fps)
+    red_len = int(QUEUE_RED_RATIO * cycle)
+    jam = int(jam_seconds * fps)
+    cars, walkers = {}, {}
+    for fi in range(1, n_frames + 1):
+        if fi <= jam:
+            k, t = (fi - 1) // int(5 * fps), 0
+        else:
+            k, t = divmod(fi - 1 - jam, cycle)
+            k += jam // int(5 * fps) + 1
+        boxes = []
+        for s, x in enumerate(QUEUE_SLOTS):
+            color = QUEUE_COLORS[(k + s) % len(QUEUE_COLORS)]
+            if t < red_len:                                   # pha đỏ: xe đứng yên đè lên vạch
+                y2 = STOP_Y + 35
+            else:                                             # pha xanh: xe chạy lên rồi xe sau chạy tới
+                y2 = STOP_Y + 35 - 9 * (t - red_len)
+            if y2 - 60 > -10:
+                boxes.append((x, y2 - 60, x + 80, y2, "o_to_con", color))
+        # xe máy chạy liên tục ở làn phải
+        yb = H - 1 - (6 * fi) % (H + 80)
+        boxes.append((600, yb - 50, 632, yb, "xe_may", (50, 50, 50)))
+        cars[fi] = boxes
+        walkers[fi] = [(260 + (5 * fi) % 400, STOP_Y + 55)]
+    return cars, walkers
+
+
+def make_queue_video(path, seconds=40, seed=3, drift=0.12, jam_seconds=0.0):
+    """Ghi video kẹt xe; trả ảnh nền thật (không xe, độ sáng gốc). Độ sáng cả khung dao động +/- drift."""
+    rng = np.random.RandomState(seed)
+    base = base_scene(rng)
+    n = int(seconds * FPS)
+    cars, walkers = _queue_sim(n, jam_seconds=jam_seconds)
+    _CACHE["queue"] = cars
+    writer = cv2.VideoWriter(path, cv2.VideoWriter_fourcc(*"mp4v"), FPS, (W, H))
+    for fi in range(1, n + 1):
+        img = base.copy()
+        for x1, y1, x2, y2, _, color in cars[fi]:
+            cv2.rectangle(img, (int(x1), int(y1)), (int(x2), int(y2)), color, -1)
+        for x, y in walkers[fi]:                             # người đi bộ: detector không trả box
+            cv2.rectangle(img, (x - 4, y - 18), (x + 4, y), (20, 20, 110), -1)
+        gain = 1.0 + drift * np.sin(2 * np.pi * fi / float(n))
+        writer.write(cv2.convertScaleAbs(img, alpha=gain))
+    writer.release()
+    return base
+
+
+def queue_boxes(frame_index):
+    """Box xe (không có người đi bộ) của frame thứ frame_index (đếm từ 0) trong video kẹt xe."""
+    if "queue" not in _CACHE:  # chưa ghi video trong tiến trình này: tính theo mặc định (không tắc)
+        _CACHE["queue"] = _queue_sim(int(120 * FPS))[0]
+    return [b[:4] for b in _CACHE["queue"].get(frame_index + 1, [])]
